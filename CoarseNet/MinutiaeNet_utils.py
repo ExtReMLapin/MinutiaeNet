@@ -5,7 +5,14 @@ import shutil
 import logging
 import matplotlib.pyplot as plt
 import numpy as np
-from scipy import ndimage, misc, signal, spatial
+from PIL import Image
+from scipy import ndimage, spatial
+from scipy.signal.windows import gaussian as _scipy_gaussian
+import scipy.signal as signal
+
+# scipy.signal.gaussian was moved to scipy.signal.windows.gaussian in newer versions
+if not hasattr(signal, 'gaussian'):
+    signal.gaussian = _scipy_gaussian
 from skimage.filters import gaussian
 import cv2
 import math
@@ -66,7 +73,7 @@ def mnt_writer(mnt, image_name, image_size, file_name):
     f = open(file_name, 'w')
     f.write('%s\n'%(image_name))
     f.write('%d %d %d\n'%(mnt.shape[0], image_size[0], image_size[1]))
-    for i in xrange(mnt.shape[0]):
+    for i in range(mnt.shape[0]):
         f.write('%d %d %.6f %.4f\n'%(mnt[i,0], mnt[i,1], mnt[i,2], mnt[i,3]))
     f.close()
     return
@@ -90,10 +97,10 @@ def gabor_fn(ksize, sigma, theta, Lambda, psi, gamma):
 
 def gabor_bank(stride=2,Lambda=8):
 
-    filters_cos = np.ones([25,25,180/stride], dtype=float)
-    filters_sin = np.ones([25,25,180/stride], dtype=float)
+    filters_cos = np.ones([25,25,180//stride], dtype=float)
+    filters_sin = np.ones([25,25,180//stride], dtype=float)
 
-    for n, i in enumerate(xrange(-90,90,stride)):
+    for n, i in enumerate(range(-90,90,stride)):
         theta = i*np.pi/180.
         kernel_cos, kernel_sin = gabor_fn((24,24),4.5, -theta, Lambda, 0, 0.5)
         filters_cos[..., n] = kernel_cos
@@ -119,10 +126,10 @@ def gaussian2d(shape=(5,5),sigma=0.5):
 
 def gausslabel(length=180, stride=2):
     gaussian_pdf = signal.gaussian(length+1, 3)
-    label = np.reshape(np.arange(stride/2, length, stride), [1,1,-1,1])
-    y = np.reshape(np.arange(stride/2, length, stride), [1,1,1,-1])
+    label = np.reshape(np.arange(stride//2, length, stride), [1,1,-1,1])
+    y = np.reshape(np.arange(stride//2, length, stride), [1,1,1,-1])
     delta = np.array(np.abs(label - y), dtype=int)
-    delta = np.minimum(delta, length-delta)+length/2
+    delta = np.minimum(delta, length-delta)+length//2
     return gaussian_pdf[delta]
 
 def angle_delta(A, B, max_D=np.pi*2):
@@ -179,11 +186,11 @@ def nms(mnt):
     # cal distance
     inrange = distance(mnt_sort, mnt_sort, max_D=16, max_O=np.pi/6).astype(np.float32)
     keep_list = np.ones(mnt_sort.shape[0])
-    for i in xrange(mnt_sort.shape[0]):
+    for i in range(mnt_sort.shape[0]):
         if keep_list[i] == 0:
             continue
         keep_list[i+1:] = keep_list[i+1:]*(1-inrange[i, i+1:])
-    return mnt_sort[keep_list.astype(np.bool), :]
+    return mnt_sort[keep_list.astype(bool), :]
 
 def fuse_nms(mnt, mnt_set_2):
     if mnt.shape[0]==0:
@@ -197,11 +204,11 @@ def fuse_nms(mnt, mnt_set_2):
     # cal distance
     inrange = distance(mnt_sort, mnt_sort, max_D=16, max_O=2*np.pi).astype(np.float32)
     keep_list = np.ones(mnt_sort.shape[0])
-    for i in xrange(mnt_sort.shape[0]):
+    for i in range(mnt_sort.shape[0]):
         if keep_list[i] == 0:
             continue
         keep_list[i+1:] = keep_list[i+1:]*(1-inrange[i, i+1:])
-    return mnt_sort[keep_list.astype(np.bool), :]
+    return mnt_sort[keep_list.astype(bool), :]
 
 
 def py_cpu_nms(det, thresh):
@@ -246,7 +253,6 @@ def draw_minutiae(image, minutiae, fname, saveimage= False, r=15, drawScore=Fals
     
 
     plt.imshow(image,cmap='gray')
-    plt.hold(True)
     # Check if no minutiae
     if minutiae.shape[0] > 0:
         plt.plot(minutiae[:, 0], minutiae[:, 1], 'rs', fillstyle='none', linewidth=1)
@@ -270,7 +276,6 @@ def draw_minutiae_overlay(image, minutiae, mnt_gt, fname, saveimage= False, r=15
     
 
     plt.imshow(image,cmap='gray')
-    plt.hold(True)
 
     if mnt_gt.shape[1] > 3:
         mnt_gt = mnt_gt[:,:3]
@@ -305,8 +310,6 @@ def draw_minutiae_overlay_with_score(image, minutiae, mnt_gt, fname, saveimage=F
     fig = plt.figure()
 
     plt.imshow(image, cmap='gray')
-    plt.hold(True)
-
 
     if mnt_gt.shape[0] > 0:
         plt.plot(mnt_gt[:, 0], mnt_gt[:, 1], 'bs', fillstyle='none', linewidth=1)
@@ -346,9 +349,8 @@ def draw_ori_on_img(img, ori, mask, fname, saveimage=False, coh=None, stride=16)
         coh = np.ones_like(img)
     fig = plt.figure()
     plt.imshow(img,cmap='gray')
-    plt.hold(True)  
-    for i in xrange(stride,img.shape[0],stride):
-        for j in xrange(stride,img.shape[1],stride):
+    for i in range(stride,img.shape[0],stride):
+        for j in range(stride,img.shape[1],stride):
             if mask[i, j] == 0:
                 continue
             x, y, o, r = j, i, ori[i,j], coh[i,j]*(stride*0.9)
@@ -376,21 +378,21 @@ def local_constrast_enhancement(img):
 
 def get_quality_map_ori_dict(img, dict, spacing, dir_map = None, block_size = 16):
     if img.dtype=='uint8':
-        img = img.astype(np.float)
+        img = img.astype(float)
     img = FastEnhanceTexture(img)
     h, w = img.shape
     blkH, blkW = dir_map.shape
 
-    quality_map = np.zeros((blkH,blkW),dtype=np.float)
-    fre_map = np.zeros((blkH,blkW),dtype=np.float)
+    quality_map = np.zeros((blkH,blkW),dtype=float)
+    fre_map = np.zeros((blkH,blkW),dtype=float)
     ori_num = len(dict)
     #dir_map = math.pi/2 - dir_map
     dir_ind = dir_map*ori_num/math.pi
-    dir_ind = dir_ind.astype(np.int)
+    dir_ind = dir_ind.astype(int)
     dir_ind = dir_ind%ori_num
 
     patch_size = np.sqrt(dict[0].shape[1])
-    patch_size = patch_size.astype(np.int)
+    patch_size = int(patch_size)
     pad_size = (patch_size-block_size)//2
     img = np.lib.pad(img, (pad_size, pad_size), 'symmetric')
     for i in range(0,blkH):
@@ -419,7 +421,7 @@ def FastEnhanceTexture(img,sigma=2.5,show=False):
     w2 = 2 ** nextpow2(w)
 
     FFTsize = np.max([h2, w2])
-    x, y = np.meshgrid(range(-FFTsize / 2, FFTsize / 2), range(-FFTsize / 2, FFTsize / 2))
+    x, y = np.meshgrid(range(-FFTsize // 2, FFTsize // 2), range(-FFTsize // 2, FFTsize // 2))
     r = np.sqrt(x * x + y * y) + 0.0001
     r = r/FFTsize
 
@@ -551,7 +553,7 @@ def get_maps_STFT(img,patch_size = 64,block_size = 16, preprocess = False):
     blkW = (w - patch_size)//block_size+1
     local_info = np.empty((blkH,blkW),dtype = object)
 
-    x, y = np.meshgrid(range(-patch_size / 2,patch_size / 2), range(-patch_size / 2,patch_size / 2))
+    x, y = np.meshgrid(range(-patch_size // 2, patch_size // 2), range(-patch_size // 2, patch_size // 2))
     x = x.astype(np.float32)
     y = y.astype(np.float32)
     r = np.sqrt(x*x + y*y) + 0.0001
@@ -568,7 +570,7 @@ def get_maps_STFT(img,patch_size = 64,block_size = 16, preprocess = False):
     dir = np.arctan2(y,x)
     dir[dir<0] = dir[dir<0] + math.pi
     dir_ind = np.floor(dir/(math.pi/nrof_dirs))
-    dir_ind = dir_ind.astype(np.int,copy=False)
+    dir_ind = dir_ind.astype(int)
     dir_ind[dir_ind==nrof_dirs] = 0
 
 
@@ -605,8 +607,8 @@ def smooth_dir_map(dir_map,sigma=2.0,mask = None):
         cos2Theta[mask == 0] = 0
         sin2Theta[mask == 0] = 0
 
-    cos2Theta = gaussian(cos2Theta, sigma, multichannel=False, mode='reflect')
-    sin2Theta = gaussian(sin2Theta, sigma, multichannel=False, mode='reflect')
+    cos2Theta = gaussian(cos2Theta, sigma, channel_axis=None, mode='reflect')
+    sin2Theta = gaussian(sin2Theta, sigma, channel_axis=None, mode='reflect')
 
     dir_map = np.arctan2(sin2Theta,cos2Theta)*0.5
 

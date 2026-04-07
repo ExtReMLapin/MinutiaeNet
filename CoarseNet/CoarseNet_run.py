@@ -1,4 +1,4 @@
-"""Code for FineNet in paper "Robust Minutiae Extractor: Integrating Deep Networks and Fingerprint Domain Knowledge" at ICB 2018
+"""Code for CoarseNet in paper "Robust Minutiae Extractor: Integrating Deep Networks and Fingerprint Domain Knowledge" at ICB 2018
   https://arxiv.org/pdf/1712.09401.pdf
 
   If you use whole or partial function in this code, please cite paper:
@@ -11,55 +11,44 @@
     }
 """
 
-from __future__ import absolute_import
-from __future__ import division
-
-import os
-os.environ['KERAS_BACKEND'] = 'tensorflow'
+import os, sys
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 from datetime import datetime
-from keras import backend as K
+import torch
 
 from MinutiaeNet_utils import *
 from CoarseNet_utils import *
 from CoarseNet_model import *
 
-
-
-os.environ["CUDA_VISIBLE_DEVICES"] = '0'
-
-config = K.tf.ConfigProto(gpu_options=K.tf.GPUOptions(allow_growth=True))
-sess = K.tf.Session(config=config)
-K.set_session(sess)
+device = torch.device('cuda:0' if torch.cuda.is_available() else 'cpu')
 
 # mode = 'inference'
 mode = 'deploy'
 
-# Can use multiple folders for deploy, inference
-deploy_set = ['../Dataset/CoarseNet_train/',]
-inference_set = ['../Dataset/CoarseNet_test/',]
-
+deploy_set    = ['../Dataset/CoarseNet_train/']
+inference_set = ['../Dataset/CoarseNet_test/']
 
 pretrain_dir = '../Models/CoarseNet.h5'
-output_dir = '../output_CoarseNet/'+datetime.now().strftime('%Y%m%d-%H%M%S')
+FineNet_dir  = '../Models/FineNet.h5'
+output_dir   = '../output_CoarseNet/' + datetime.now().strftime('%Y%m%d-%H%M%S')
 
-FineNet_dir = '../Models/FineNet.h5'
 
 def main():
     if mode == 'deploy':
-        output_dir = '../output_CoarseNet/deployResults/' +datetime.now().strftime('%Y%m%d-%H%M%S')
-        logging = init_log(output_dir)
-        for i, folder in enumerate(deploy_set):
-            deploy_with_GT(folder, output_dir=output_dir, model_path=pretrain_dir, FineNet_path=FineNet_dir)
-            # evaluate_training(model_dir=pretrain_dir, test_set=folder, logging=logging)
+        out = '../output_CoarseNet/deployResults/' + datetime.now().strftime('%Y%m%d-%H%M%S')
+        logging = init_log(out)
+        for folder in deploy_set:
+            deploy_with_GT(folder, output_dir=out, model_path=pretrain_dir,
+                           FineNet_path=FineNet_dir, device=device)
     elif mode == 'inference':
-        output_dir = '../output_CoarseNet/inferenceResults/' +datetime.now().strftime('%Y%m%d-%H%M%S')
-        logging = init_log(output_dir)
-        for i, folder in enumerate(inference_set):
-            inference(folder, output_dir=output_dir, model_path=pretrain_dir, FineNet_path=FineNet_dir, file_ext='.bmp',
-                      isHavingFineNet=False)
-    else:
-        pass
+        out = '../output_CoarseNet/inferenceResults/' + datetime.now().strftime('%Y%m%d-%H%M%S')
+        logging = init_log(out)
+        for folder in inference_set:
+            inference(folder, output_dir=out, model_path=pretrain_dir,
+                      FineNet_path=FineNet_dir, file_ext='.bmp',
+                      isHavingFineNet=False, device=device)
 
-if __name__ =='__main__':
+
+if __name__ == '__main__':
     main()

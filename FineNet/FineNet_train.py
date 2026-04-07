@@ -1,4 +1,4 @@
-"""Code for FineNet in paper "Robust Minutiae Extractor: Integrating Deep Networks and Fingerprint Domain Knowledge" at ICB 2018
+"""FineNet training in paper "Robust Minutiae Extractor: Integrating Deep Networks and Fingerprint Domain Knowledge" at ICB 2018
   https://arxiv.org/pdf/1712.09401.pdf
 
   If you use whole or partial function in this code, please cite paper:
@@ -11,87 +11,46 @@
     }
 """
 
-import sys,os
-sys.path.append(os.path.realpath('../FineNet'))
+import sys, os
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../CoarseNet'))
 
-from keras.optimizers import Adam
-from keras.callbacks import ModelCheckpoint, LearningRateScheduler, TensorBoard
-from keras.callbacks import ReduceLROnPlateau
-from keras.preprocessing.image import ImageDataGenerator
-from FineNet_model import FineNetmodel, plot_confusion_matrix
-
+import argparse
 import numpy as np
-import os
-from sklearn.metrics import confusion_matrix
 from datetime import datetime
+from sklearn.metrics import confusion_matrix
 
+import torch
+import torch.nn as nn
+import torch.optim as optim
+from torch.utils.data import DataLoader
+from torchvision import datasets, transforms
 
-os.environ["CUDA_VISIBLE_DEVICES"] = '2'
-os.environ['KERAS_BACKEND'] = 'tensorflow'
+from FineNet_model import FineNet, FineNetmodel, plot_confusion_matrix
 
+parser = argparse.ArgumentParser(description='FineNet training')
+parser.add_argument('--lr',         type=float, default=5e-3)
+parser.add_argument('--epochs',     type=int,   default=200)
+parser.add_argument('--batch_size', type=int,   default=32)
+parser.add_argument('--num_classes',type=int,   default=2)
+parser.add_argument('--gpu',        type=str,   default='0')
+parser.add_argument('--pretrained', type=str,   default='../Models/FineNet.h5')
+parser.add_argument('--train_path', type=str,   default='../Dataset/train/')
+parser.add_argument('--val_path',   type=str,   default='../Dataset/validate/')
+parser.add_argument('--output_dir', type=str,   default=None)
+args = parser.parse_args()
 
-output_dir = '../output_FineNet/'+datetime.now().strftime('%Y%m%d-%H%M%S')
+if args.gpu == 'cpu':
+    device = torch.device('cpu')
+else:
+    device = torch.device(f'cuda:{args.gpu}' if torch.cuda.is_available() else 'cpu')
 
-# Prepare model model saving directory.
-save_dir = os.path.join(os.getcwd(), output_dir)
-log_dir = os.path.join(os.getcwd(), output_dir + '/logs')
-
-# Training parameters
-batch_size = 32
-epochs = 200
-num_classes = 2
-
-# Subtracting pixel mean improves accuracy
-subtract_pixel_mean = True
-
-# Model size, patch
-model_type = 'patch224batch32'
-
-
-# =============== DATA loading ========================
-
-train_path = '../Dataset/train/'
-test_path = '../Dataset/validate/'
-
-input_shape = (224, 224, 3)
-
-# Using data augmentation technique for training
-datagen = ImageDataGenerator(
-        # set input mean to 0 over the dataset
-        featurewise_center=False,
-        # set each sample mean to 0
-        samplewise_center=False,
-        # divide inputs by std of dataset
-        featurewise_std_normalization=False,
-        # divide each input by its std
-        samplewise_std_normalization=False,
-        # apply ZCA whitening
-        zca_whitening=False,
-        # randomly rotate images in the range (deg 0 to 180)
-        rotation_range=180,
-        # randomly shift images horizontally
-        width_shift_range=0.5,
-        # randomly shift images vertically
-        height_shift_range=0.5,
-        # randomly flip images
-        horizontal_flip=True,
-        # randomly flip images
-        vertical_flip=True)
-
-train_batches = datagen.flow_from_directory(train_path, target_size=(input_shape[0], input_shape[1]), classes=['minu', 'non_minu'], batch_size=batch_size)
-# Feed data from directory into batches
-test_gen = ImageDataGenerator()
-test_batches = test_gen.flow_from_directory(test_path, target_size=(input_shape[0], input_shape[1]), classes=['minu', 'non_minu'], batch_size=batch_size)
-
-
-# =============== end DATA loading ========================
-
+output_dir = args.output_dir or '../output_FineNet/' + datetime.now().strftime('%Y%m%d-%H%M%S')
+os.makedirs(output_dir, exist_ok=True)
 
 
 def lr_schedule(epoch):
-    """Learning Rate Schedule
-    """
-    lr = 0.5e-2
+    lr = args.lr
     if epoch > 180:
         lr *= 0.5e-3
     elif epoch > 150:
@@ -100,73 +59,119 @@ def lr_schedule(epoch):
         lr *= 5e-2
     elif epoch > 30:
         lr *= 5e-1
-    print('Learning rate: ', lr)
     return lr
 
 
+# ---- Data loading ----
+# Original training used [0, 255] pixel values (no rescale in ImageDataGenerator).
+# We replicate that here by NOT dividing by 255.
+train_transform = transforms.Compose([
+    transforms.Resize((224, 224)),
+    transforms.RandomRotation(180),
+    transforms.RandomHorizontalFlip(),
+    transforms.RandomVerticalFlip(),
+    transforms.RandomAffine(degrees=0, translate=(0.5, 0.5)),
+    transforms.ToTensor(),
+    transforms.Lambda(lambda x: x * 255.0),  # keep [0, 255] range for consistency with pretrained weights
+])
+
+val_transform = transforms.Compose([
+    transforms.Resize((224, 224)),
+    transforms.ToTensor(),
+    transforms.Lambda(lambda x: x * 255.0),
+])
+
+train_dataset = datasets.ImageFolder(args.train_path, transform=train_transform)
+val_dataset   = datasets.ImageFolder(args.val_path,   transform=val_transform)
+
+# Enforce class order: 0=minu, 1=non_minu (matching original training)
+assert train_dataset.class_to_idx.get('minu', None) is not None, \
+    "Expected 'minu' and 'non_minu' subdirs in train_path"
+
+train_loader = DataLoader(train_dataset, batch_size=args.batch_size, shuffle=True,  num_workers=4)
+val_loader   = DataLoader(val_dataset,   batch_size=args.batch_size, shuffle=False, num_workers=4)
+
+print(f"Train: {len(train_dataset)} samples | Val: {len(val_dataset)} samples")
+print(f"Class map: {train_dataset.class_to_idx}")
+
+# ---- Model ----
+model = FineNetmodel(num_classes=args.num_classes, pretrained_path=args.pretrained)
+model.to(device)
+
+criterion = nn.CrossEntropyLoss()
+
+def make_optimizer(lr):
+    return optim.Adam(model.parameters(), lr=lr, betas=(0.9, 0.999), eps=1e-8)
+
+optimizer = make_optimizer(lr_schedule(0))
 
 
-#============== Define model ==================
+# ---- Training loop ----
+best_val_acc = 0.0
 
-model = FineNetmodel(num_classes = num_classes,
-                     pretrained_path = '../Models/FineNet.h5',
-                     input_shape=input_shape)
+for epoch in range(args.epochs):
+    # Update lr
+    for g in optimizer.param_groups:
+        g['lr'] = lr_schedule(epoch)
 
-# Save model architecture
-#plot_model(model, to_file='./modelFineNet.pdf',show_shapes=True)
+    # Train
+    model.train()
+    train_loss, train_correct, train_total = 0.0, 0, 0
+    for images, labels in train_loader:
+        images, labels = images.to(device), labels.to(device)
+        optimizer.zero_grad()
+        outputs = model(images)
+        loss = criterion(outputs, labels)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 0.9)
+        optimizer.step()
+        train_loss   += loss.item() * images.size(0)
+        pred          = outputs.argmax(dim=1)
+        train_correct += (pred == labels).sum().item()
+        train_total   += images.size(0)
 
-model.compile(loss='categorical_crossentropy',
-              optimizer=Adam(lr=lr_schedule(0)),
-              metrics=['accuracy'])
-#model.summary()
+    # Validate
+    model.eval()
+    val_correct, val_total = 0, 0
+    all_preds, all_labels = [], []
+    with torch.no_grad():
+        for images, labels in val_loader:
+            images, labels = images.to(device), labels.to(device)
+            outputs = model(images)
+            pred = outputs.argmax(dim=1)
+            val_correct += (pred == labels).sum().item()
+            val_total   += images.size(0)
+            all_preds.extend(pred.cpu().numpy())
+            all_labels.extend(labels.cpu().numpy())
 
-#============== End define model ==============
+    train_acc = train_correct / train_total if train_total > 0 else 0
+    val_acc   = val_correct   / val_total   if val_total   > 0 else 0
 
+    print(f"Epoch {epoch+1}/{args.epochs} | lr={lr_schedule(epoch):.6f} | "
+          f"train_loss={train_loss/train_total:.4f} | train_acc={train_acc:.4f} | val_acc={val_acc:.4f}")
 
-#============== Other stuffs for loging and parameters ==================
-model_name = 'FineNet_%s_model.{epoch:03d}.h5' % model_type
-if not os.path.isdir(save_dir):
-    os.makedirs(save_dir)
-if not os.path.isdir(log_dir):
-    os.makedirs(log_dir)
+    # Save best model
+    if val_acc >= best_val_acc:
+        best_val_acc = val_acc
+        save_path = os.path.join(output_dir, f'FineNet_best.pt')
+        torch.save(model.state_dict(), save_path)
+        print(f"  Saved best model (val_acc={val_acc:.4f}) → {save_path}")
 
-filepath = os.path.join(save_dir, model_name)
-
-
-# Show in tensorboard
-tensorboard = TensorBoard(log_dir=log_dir, histogram_freq=0, write_graph=True, write_images=False)
-
-# Prepare callbacks for model saving and for learning rate adjustment.
-checkpoint = ModelCheckpoint(filepath=filepath,
-                             monitor='val_acc',
-                             verbose=1,
-                             save_best_only=True)
-
-lr_scheduler = LearningRateScheduler(lr_schedule)
-
-lr_reducer = ReduceLROnPlateau(factor=np.sqrt(0.1),
-                               cooldown=0,
-                               patience=5,
-                               min_lr=0.5e-6)
-
-callbacks = [checkpoint, lr_reducer, lr_scheduler, tensorboard]
-
-#============== End other stuffs  ==================
-
-# Begin training
-model.fit_generator(train_batches,
-                    validation_data=test_batches,
-                    epochs=epochs, verbose=1,
-                    callbacks=callbacks)
+    # Periodic checkpoint
+    if (epoch + 1) % 10 == 0:
+        ckpt = os.path.join(output_dir, f'FineNet_epoch{epoch+1:03d}.pt')
+        torch.save(model.state_dict(), ckpt)
 
 
+# ---- Final evaluation ----
+print(f"\nBest val accuracy: {best_val_acc:.4f}")
 
-# Plot confusion matrix
-score = model.evaluate_generator(test_batches)
-print 'Test accuracy:', score[1]
-predictions = model.predict_generator(test_batches)
-test_labels = test_batches.classes[test_batches.index_array]
+cm = confusion_matrix(all_labels, all_preds)
+cm_labels = [k for k, v in sorted(val_dataset.class_to_idx.items(), key=lambda x: x[1])]
+plot_confusion_matrix(cm, cm_labels, title='Confusion Matrix')
 
-cm = confusion_matrix(test_labels, np.argmax(predictions,axis=1))
-cm_plot_labels = ['minu','non_minu']
-plot_confusion_matrix(cm, cm_plot_labels, title='Confusion Matrix')
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+plt.savefig(os.path.join(output_dir, 'confusion_matrix.png'))
+print(f"Saved confusion matrix → {os.path.join(output_dir, 'confusion_matrix.png')}")
